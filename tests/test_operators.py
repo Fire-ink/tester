@@ -231,19 +231,93 @@ async def test_change_own_password(app, client, db):
         await login(phone, "anna", "new-pass-1")
 
 
-async def test_builtin_admin_password_change_via_env(app, client, settings, db, bot, dp):
-    await login(client)
-    r = await client.post("/account/password", data={"current": "secret", "new": "x" * 8, "repeat": "x" * 8})
-    assert "ADMIN_PASSWORD" in (await client.get("/account")).text
+async def change_builtin(client, **data):
+    form = {"login": "admin", "current": "secret", "new": "", "repeat": ""}
+    form.update(data)
+    await client.post("/account/builtin", data=form)
+    return (await client.get("/account")).text
 
-    # смена ADMIN_PASSWORD в окружении завершает старые сессии
+
+async def test_builtin_admin_changes_login_and_password(app, client, db):
+    await login(client)
+    ticket = await make_ticket(db)
+    await client.post(f"/tickets/{ticket.id}/reply", data={"text": "ответ под старым логином"})
+
+    async with new_client(app) as laptop:
+        await login(laptop)
+        page = await change_builtin(client, login="Boss", new="new-secret-1", repeat="new-secret-1")
+        assert "логин теперь «boss», пароль изменён" in page
+        assert 'value="boss"' in page
+
+        assert (await client.get("/")).status_code == 200  # текущая сессия жива
+        assert (await laptop.get("/")).status_code == 303  # другие устройства — нет
+
+        # старые логин и пароль больше не работают
+        await laptop.post("/login", data={"username": "admin", "password": "secret"})
+        assert (await laptop.get("/")).status_code == 303
+        await laptop.post("/login", data={"username": "boss", "password": "secret"})
+        assert (await laptop.get("/")).status_code == 303
+        await login(laptop, "boss", "new-secret-1")
+
+    # ответ, отправленный под старым логином, всё ещё подписан администратором
+    r = await client.get(f"/tickets/{ticket.id}")
+    assert "Администратор ·" in r.text
+    r = await client.get("/")
+    assert "boss" in r.text and "Вы за 30 дней" in r.text
+
+
+async def test_builtin_change_only_password_keeps_login(client):
+    await login(client)
+    page = await change_builtin(client, new="new-secret-1", repeat="new-secret-1")
+    assert "Готово: пароль изменён" in page
+    await client.post("/logout")
+    await login(client, "admin", "new-secret-1")
+
+
+async def test_builtin_change_validation(client, db):
+    await login(client)
+    await create(client)  # оператор anna
+    assert "Текущий пароль указан неверно" in await change_builtin(client, login="boss", current="wrong")
+    assert "уже занят оператором" in await change_builtin(client, login="anna")
+    assert "Логин: 3–32 символа" in await change_builtin(client, login="b")
+    assert "не совпадают" in await change_builtin(client, new="aaaaaaaa", repeat="bbbbbbbb")
+    assert "Укажите новый логин или новый пароль" in await change_builtin(client)
+    assert await db.get_setting("builtin_admin") is None
+    await client.post("/logout")
+    await login(client)  # ничего не изменилось
+
+
+async def test_old_builtin_logins_reserved(client):
+    await login(client)
+    await change_builtin(client, login="boss", new="new-secret-1", repeat="new-secret-1")
+    for taken in ("admin", "boss"):
+        r = await create(client, login=taken)
+        assert r.status_code == 400 and "занят главным администратором" in r.text
+
+
+async def test_operators_cannot_change_builtin(app, client):
+    await login(client)
+    password = extract_password((await create(client)).text)
+    async with new_client(app) as anna:
+        await login(anna, "anna", password)
+        r = await anna.post("/account/builtin", data={"login": "x", "current": "secret"})
+        assert r.status_code == 403
+
+
+async def test_env_password_change_restores_access(client, settings, db, bot, dp):
+    """Забыли пароль — новый ADMIN_PASSWORD в окружении возвращает вход по переменным."""
     from app.web.app import create_app
 
-    settings.admin_password = "rotated"
-    app2 = create_app(db, bot, settings, dp=dp)
-    async with new_client(app2) as c2:
+    await login(client)
+    await change_builtin(client, login="boss", new="forgotten-1", repeat="forgotten-1")
+
+    settings.admin_password = "rotated-pass"
+    async with new_client(create_app(db, bot, settings, dp=dp)) as c2:
         c2.cookies = client.cookies
+        assert (await c2.get("/")).status_code == 303  # старые сессии завершены
+        await c2.post("/login", data={"username": "boss", "password": "forgotten-1"})
         assert (await c2.get("/")).status_code == 303
+        await login(c2, "admin", "rotated-pass")
 
 
 async def test_error_pages_are_html(client):

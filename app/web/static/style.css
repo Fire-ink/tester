@@ -63,7 +63,7 @@ label.inline input { width: auto; }
 .kv dd { margin: 0; word-break: break-all; }
 .error-text { color: var(--error); }
 .settings-form { margin-top: 16px; }
-code { font-size: 13px; background: var(--card); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+code { font-size: 13px; background: var(--card); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .kv { grid-template-columns: 1fr; } .kv dd { margin-bottom: 6px; } }
 
 /* --- статистика --- */
@@ -200,3 +200,7 @@ table.operators tr.inactive td.c-actions { opacity: 1; }
   table.operators td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
   table.operators .c-actions:empty { display: none; }
 }
+.menu-link { display: inline-block; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--muted); }
+.menu-link:hover { color: var(--text); }
+.hint { max-width: 420px; margin-top: 12px; }
+.hint p { margin: 6px 0 0; }

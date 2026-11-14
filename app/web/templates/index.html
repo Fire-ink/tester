@@ -99,17 +99,16 @@
         </tr>
       </thead>
       <tbody>
-        {% set builtin_act = activity.get(builtin_login) %}
         <tr>
           <td class="c-name">
             <div class="op-name">Администратор</div>
-            <div class="muted" title="Логин и пароль задаются переменными ADMIN_USERNAME и ADMIN_PASSWORD">{{ builtin_login }} · из настроек</div>
+            <div class="muted">{{ builtin.login }}{% if me.builtin %} <span class="muted">(вы)</span>{% endif %}</div>
           </td>
           <td class="c-role"><span class="pill pill-admin">Главный админ</span></td>
           <td class="c-last muted" data-label="Последний вход">—</td>
-          <td class="num c-closed" data-label="Разобрано за 30 дн.">{{ builtin_act.closed if builtin_act else 0 }}</td>
-          <td class="num c-replies" data-label="Ответов">{{ builtin_act.replies if builtin_act else 0 }}</td>
-          <td class="c-actions"></td>
+          <td class="num c-closed" data-label="Разобрано за 30 дн.">{{ builtin_activity.closed }}</td>
+          <td class="num c-replies" data-label="Ответов">{{ builtin_activity.replies }}</td>
+          <td class="c-actions">{% if me.builtin %}<a class="menu-link" href="/account">Профиль</a>{% endif %}</td>
         </tr>
         {% for op in operators %}
         {% set act = activity.get(op.login) %}

@@ -4,7 +4,8 @@
 - users     — клиенты, написавшие боту (id = Telegram user id);
 - tickets   — заявки; у клиента одновременно не более одной открытой заявки;
 - messages  — переписка внутри заявки: 'in' — от клиента, 'out' — ответ оператора;
-- operators — учётные записи панели (главный администратор задаётся в настройках, не здесь).
+- operators — учётные записи панели (главный администратор задаётся в настройках, не здесь);
+- app_settings — настройки, которые меняются из панели (ключ → значение).
 """
 
 from __future__ import annotations
@@ -97,6 +98,15 @@ operators = Table(
     Column("created_by", Text),
     Column("last_login_at", String(32)),
     CheckConstraint("role IN ('admin', 'operator')", name="operators_role_check"),
+)
+
+
+app_settings = Table(
+    "app_settings",
+    metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Text, nullable=False),
+    Column("updated_at", String(32), nullable=False),
 )
 
 
@@ -568,3 +578,20 @@ class Database:
         async with await self._begin() as conn:
             rows = (await conn.execute(select(operators.c.login, operators.c.name))).all()
         return {login: name for login, name in rows}
+
+    # --- app settings ------------------------------------------------------
+
+    async def get_setting(self, key: str) -> str | None:
+        async with await self._begin() as conn:
+            return (
+                await conn.execute(select(app_settings.c.value).where(app_settings.c.key == key))
+            ).scalar()
+
+    async def set_setting(self, key: str, value: str) -> None:
+        stmt = self._insert(app_settings).values(key=key, value=value, updated_at=_now())
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[app_settings.c.key],
+            set_={"value": stmt.excluded.value, "updated_at": stmt.excluded.updated_at},
+        )
+        async with await self._begin() as conn:
+            await conn.execute(stmt)

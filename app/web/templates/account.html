@@ -9,8 +9,29 @@
 </dl>
 
 {% if me.builtin %}
-<p class="muted">Логин и пароль главного администратора задаются переменными окружения
-<code>ADMIN_USERNAME</code> и <code>ADMIN_PASSWORD</code>. После их смены все открытые сессии завершатся.</p>
+<form class="card narrow-form" method="post" action="/account/builtin" autocomplete="off">
+  <h2>Логин и пароль</h2>
+  <label>Логин
+    <input name="login" value="{{ builtin.login }}" maxlength="32" required
+           autocapitalize="none" spellcheck="false" autocomplete="username">
+  </label>
+  <label>Новый пароль <input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" maxlength="128"
+         placeholder="пусто — оставить прежний"></label>
+  <label>Повторите новый пароль <input name="repeat" type="password" autocomplete="new-password" maxlength="128"></label>
+  <label>Текущий пароль <input name="current" type="password" autocomplete="current-password" required></label>
+  <span class="muted">Логин: латинские буквы, цифры, «.», «_» или «-». Пароль не короче {{ min_password }} символов.
+    На других устройствах после смены нужно будет войти заново.</span>
+  <button class="primary">Сохранить</button>
+</form>
+<div class="card hint">
+  <strong>Если забудете пароль</strong>
+  <p class="muted">
+    {% if builtin.custom %}Сейчас действуют логин и пароль, заданные здесь.{% else %}Сейчас действуют логин и пароль из переменных окружения.{% endif %}
+    Чтобы восстановить доступ, задайте в Vercel новое значение <code>ADMIN_PASSWORD</code>
+    (Settings → Environment Variables) и сделайте Redeploy — вход снова будет по
+    <code>ADMIN_USERNAME</code> и новому <code>ADMIN_PASSWORD</code>.
+  </p>
+</div>
 {% else %}
 <form class="card narrow-form" method="post" action="/account/password">
   <h2>Смена пароля</h2>

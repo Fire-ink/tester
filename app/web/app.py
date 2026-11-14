@@ -5,7 +5,9 @@
 
 import asyncio
 import hmac
+import json
 import logging
+from dataclasses import dataclass, field
 from datetime import timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -53,6 +55,22 @@ class LoginRequired(Exception):
     pass
 
 
+BUILTIN_ADMIN_KEY = "builtin_admin"
+
+
+@dataclass
+class BuiltinAdmin:
+    """Главный администратор: логин и пароль из окружения или заданные в профиле."""
+
+    login: str
+    password_hash: str | None  # None — пароль из ADMIN_PASSWORD
+    aliases: set[str] = field(default_factory=set)  # все логины, которые он когда-либо носил
+
+    @property
+    def custom(self) -> bool:
+        return self.password_hash is not None
+
+
 def message_to_dict(m: Message, names: dict[str, str]) -> dict:
     return {
         "id": m.id,
@@ -97,12 +115,43 @@ def create_app(
 
     # Отпечаток учётных данных в cookie: смена пароля (или ADMIN_PASSWORD)
     # завершает все открытые сессии этого пользователя.
-    builtin_fp = auth.session_fingerprint(
+    env_fp = auth.session_fingerprint(
         settings.secret_key, f"builtin:{settings.admin_username}:{settings.admin_password}"
     )
 
     def operator_fp(op: Operator) -> str:
         return auth.session_fingerprint(settings.secret_key, f"op:{op.id}:{op.password_hash}")
+
+    async def builtin_admin() -> BuiltinAdmin:
+        """Текущие учётные данные главного администратора.
+
+        Логин и пароль, заданные в профиле, действуют, пока не изменились
+        ADMIN_USERNAME / ADMIN_PASSWORD. Новое значение в окружении — способ
+        восстановить доступ, если пароль забыт.
+        """
+        aliases = {settings.admin_username}
+        raw = await db.get_setting(BUILTIN_ADMIN_KEY)
+        if raw:
+            data = json.loads(raw)
+            aliases.update(data.get("aliases", []))
+            if hmac.compare_digest(data.get("env_fp", ""), env_fp):
+                aliases.add(data["login"])
+                return BuiltinAdmin(data["login"], data["password_hash"], aliases)
+        return BuiltinAdmin(settings.admin_username, None, aliases)
+
+    def builtin_fp(b: BuiltinAdmin) -> str:
+        if not b.custom:
+            return env_fp
+        return auth.session_fingerprint(settings.secret_key, f"builtin:{b.login}:{b.password_hash}")
+
+    async def check_builtin_password(b: BuiltinAdmin, password: str) -> bool:
+        if b.custom:
+            return await verify_password(password, b.password_hash)
+        return hmac.compare_digest(password.encode(), settings.admin_password.encode())
+
+    async def reserved_logins() -> set[str]:
+        """Логины главного администратора (и прошлые) нельзя отдать операторам."""
+        return {login.lower() for login in (await builtin_admin()).aliases}
 
     def start_session(request: Request, login: str, fp: str, builtin: bool) -> None:
         request.session.clear()
@@ -116,7 +165,8 @@ def create_app(
         me = None
         if login and fp:
             if session.get("builtin"):
-                if login == settings.admin_username and hmac.compare_digest(fp, builtin_fp):
+                b = await builtin_admin()
+                if login == b.login and hmac.compare_digest(fp, builtin_fp(b)):
                     me = Principal(login=login, name=BUILTIN_ADMIN_NAME, role="admin")
             else:
                 op = await db.get_operator_by_login(login)
@@ -142,7 +192,8 @@ def create_app(
 
     async def author_names() -> dict[str, str]:
         names = await db.operator_names()
-        names[settings.admin_username] = BUILTIN_ADMIN_NAME
+        for login in (await builtin_admin()).aliases:
+            names[login] = BUILTIN_ADMIN_NAME
         return names
 
     # --- обработка ошибок --------------------------------------------------
@@ -229,10 +280,12 @@ def create_app(
             flash(request, text, "error")
             return RedirectResponse("/login", status_code=303)
 
-        ok_user = hmac.compare_digest(username.encode(), settings.admin_username.encode())
-        ok_pass = hmac.compare_digest(password.encode(), settings.admin_password.encode())
-        if ok_user and ok_pass:
-            start_session(request, settings.admin_username, builtin_fp, builtin=True)
+        b = await builtin_admin()
+        given = auth.normalize_login(username) if b.custom else username
+        if hmac.compare_digest(given.encode(), b.login.encode()):
+            if not await check_builtin_password(b, password):
+                return fail()
+            start_session(request, b.login, builtin_fp(b), builtin=True)
             return RedirectResponse("/", status_code=303)
 
         op = await db.get_operator_by_login(auth.normalize_login(username))
@@ -266,6 +319,15 @@ def create_app(
         today = stats_module.compute(await db.stats_rows(since_iso(1)), 1, tz)
         month = stats_module.compute(await db.stats_rows(since_iso(30)), 30, tz)
         activity = {row.name: row for row in month.operators}  # ключ — логин
+        b = await builtin_admin()
+        # у главного администратора могло быть несколько логинов — суммируем
+        builtin_activity = stats_module.OperatorRow(b.login)
+        for login in b.aliases:
+            if row := activity.get(login):
+                builtin_activity.closed += row.closed
+                builtin_activity.replies += row.replies
+        if me.builtin:
+            activity[me.login] = builtin_activity
         return render(
             request,
             "index.html",
@@ -273,7 +335,8 @@ def create_app(
             today=today,
             activity=activity,
             operators=await db.list_operators() if me.is_admin else [],
-            builtin_login=settings.admin_username,
+            builtin=b,
+            builtin_activity=builtin_activity,
             roles=auth.ROLES,
             form=form or {"role": "operator"},
             form_error=form_error,
@@ -310,7 +373,7 @@ def create_app(
             error = "Укажите имя — его видно в переписке и статистике"
         if not error and role not in auth.ROLES:
             error = "Неизвестная роль"
-        if not error and login_n == settings.admin_username.lower():
+        if not error and login_n in await reserved_logins():
             error = "Этот логин занят главным администратором"
         generated = not password.strip()
         if generated:
@@ -404,8 +467,74 @@ def create_app(
     @app.get("/account", response_class=HTMLResponse)
     async def account_page(request: Request, me: Principal = Depends(current_operator)):
         return render(
-            request, "account.html", roles=auth.ROLES, min_password=auth.MIN_PASSWORD_LENGTH
+            request,
+            "account.html",
+            roles=auth.ROLES,
+            min_password=auth.MIN_PASSWORD_LENGTH,
+            builtin=await builtin_admin() if me.builtin else None,
         )
+
+    @app.post("/account/builtin")
+    async def change_builtin_credentials(
+        request: Request,
+        login: str = Form(...),
+        current: str = Form(...),
+        new: str = Form(""),
+        repeat: str = Form(""),
+        me: Principal = Depends(current_operator),
+    ):
+        """Главный администратор меняет свой логин и/или пароль."""
+        back = RedirectResponse("/account", status_code=303)
+        if not me.builtin:
+            raise HTTPException(status_code=403)
+        b = await builtin_admin()
+        if not await check_builtin_password(b, current):
+            flash(request, "Текущий пароль указан неверно", "error")
+            return back
+
+        new_login = b.login if login.strip() == b.login else auth.normalize_login(login)
+        error = None
+        if new_login != b.login:
+            error = auth.validate_login(new_login)
+            if not error and await db.get_operator_by_login(new_login):
+                error = f"Логин «{new_login}» уже занят оператором"
+        if not error and new:
+            error = auth.validate_password(new)
+            if not error and new != repeat:
+                error = "Новые пароли не совпадают"
+        if not error and new_login == b.login and not new:
+            error = "Укажите новый логин или новый пароль"
+        if error:
+            flash(request, error, "error")
+            return back
+
+        if new:
+            password_hash = await hash_password(new)
+        elif b.custom:
+            password_hash = b.password_hash
+        else:
+            password_hash = await hash_password(settings.admin_password)
+        await db.set_setting(
+            BUILTIN_ADMIN_KEY,
+            json.dumps(
+                {
+                    "login": new_login,
+                    "password_hash": password_hash,
+                    "env_fp": env_fp,
+                    "aliases": sorted(b.aliases | {new_login}),
+                }
+            ),
+        )
+        updated = BuiltinAdmin(new_login, password_hash, b.aliases | {new_login})
+        start_session(request, new_login, builtin_fp(updated), builtin=True)
+        logger.info("Главный администратор сменил учётные данные (логин %s → %s)", b.login, new_login)
+        what = []
+        if new_login != b.login:
+            what.append(f"логин теперь «{new_login}»")
+        if new:
+            what.append("пароль изменён")
+        flash(request, "Готово: " + ", ".join(what) + ". На других устройствах нужно войти заново.")
+        return back
 
     @app.post("/account/password")
     async def change_own_password(
@@ -417,8 +546,7 @@ def create_app(
     ):
         back = RedirectResponse("/account", status_code=303)
         if me.builtin:
-            flash(request, "Пароль главного администратора задаётся переменной ADMIN_PASSWORD", "error")
-            return back
+            return RedirectResponse("/account", status_code=303)
         op = await load_operator(me.operator_id)
         if not await verify_password(current, op.password_hash):
             flash(request, "Текущий пароль указан неверно", "error")
