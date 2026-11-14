@@ -8,3 +8,4 @@ python-multipart==0.0.33
 SQLAlchemy[asyncio]==2.1.8
 aiosqlite==0.22.1
 psycopg[binary]==3.3.9
+tzdata==2026.6

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Статистика{% endblock %}
+{% block content %}
+<div class="stats-head">
+  <h1>Статистика</h1>
+  <nav class="tabs">
+    {% for d, label in periods.items() %}
+      <a href="/stats?days={{ d }}" class="{{ 'active' if stats.days == d }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+</div>
+
+<section class="kpis">
+  <div class="kpi">
+    <div class="kpi-label">Разобрано</div>
+    <div class="kpi-value">{{ stats.closed }}</div>
+    <div class="kpi-note">заявок закрыто за период</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Поступило</div>
+    <div class="kpi-value">{{ stats.received }}</div>
+    <div class="kpi-note">
+      {% if stats.answered_share is not none %}с ответом — {{ (stats.answered_share * 100) | round | int }}%{% else %}новых заявок нет{% endif %}
+    </div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Первый ответ</div>
+    <div class="kpi-value">{{ stats.first_response_median | duration }}</div>
+    <div class="kpi-note">медиана · среднее {{ stats.first_response_avg | duration }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Время до закрытия</div>
+    <div class="kpi-value">{{ stats.resolution_median | duration }}</div>
+    <div class="kpi-note">медиана по разобранным</div>
+  </div>
+  <a class="kpi kpi-link" href="/tickets?status=open">
+    <div class="kpi-label">Открыто сейчас</div>
+    <div class="kpi-value">{{ stats.open_now }}</div>
+    <div class="kpi-note">{{ stats.waiting_now }} ждут ответа</div>
+  </a>
+</section>
+
+<section class="card chart-card">
+  <div class="chart-title">
+    <h2>Поступило и разобрано {{ 'по дням' if stats.bucket_kind == 'day' else 'по неделям' }}</h2>
+    <div class="legend" aria-hidden="true">
+      <span><i class="swatch s1"></i>Поступило</span>
+      <span><i class="swatch s2"></i>Разобрано</span>
+    </div>
+  </div>
+  <div id="chart" class="chart" role="img"
+       aria-label="Столбчатая диаграмма: поступившие и разобранные заявки {{ 'по дням' if stats.bucket_kind == 'day' else 'по неделям' }}"></div>
+  <details class="chart-table">
+    <summary>Таблица</summary>
+    <table>
+      <thead><tr><th>{{ 'День' if stats.bucket_kind == 'day' else 'Неделя с' }}</th><th>Поступило</th><th>Разобрано</th></tr></thead>
+      <tbody>
+        {% for b in stats.buckets | reverse %}
+        <tr><td>{{ b.label }}</td><td>{{ b.received }}</td><td>{{ b.closed }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </details>
+</section>
+
+<section class="card">
+  <h2>Операторы</h2>
+  {% if stats.operators %}
+  <table class="ops">
+    <thead><tr><th>Оператор</th><th>Разобрано заявок</th><th>Ответов отправлено</th></tr></thead>
+    <tbody>
+      {% for o in stats.operators %}
+      <tr><td>{{ o.name }}</td><td>{{ o.closed }}</td><td>{{ o.replies }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">За период операторы не отвечали и не закрывали заявки.</p>
+  {% endif %}
+</section>
+
+<p class="muted">Сутки считаются по часовому поясу {{ tz_name }}. «Разобрано» — заявки, закрытые за период
+(включая созданные раньше). Время первого ответа — от первого сообщения клиента до первого ответа оператора.</p>
+{% endblock %}
+{% block scripts %}
+<script>renderBarChart(document.getElementById("chart"), {{ chart | tojson }});</script>
+{% endblock %}

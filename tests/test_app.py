@@ -229,3 +229,21 @@ def test_database_url_normalization():
     assert n("postgres://u:p@h/db?sslmode=require") == "postgresql+psycopg://u:p@h/db?sslmode=require"
     assert n("postgresql://u@h/db") == "postgresql+psycopg://u@h/db"
     assert n("data/bot.db") == "sqlite+aiosqlite:///data/bot.db"
+
+
+async def test_stats_page(client, db):
+    ticket = await make_ticket(db)
+    await login(client)
+    await client.post(f"/tickets/{ticket.id}/reply", data={"text": "Готово"})
+    await client.post(f"/tickets/{ticket.id}/close")
+    assert (await db.get_ticket(ticket.id)).closed_by == "admin"
+
+    rows = await db.stats_rows("2000-01-01T00:00:00+00:00")
+    assert rows["replies"] == {"admin": 1}
+    assert rows["tickets"][0]["first_response_at"] is not None
+
+    r = await client.get("/stats?days=7")
+    assert r.status_code == 200
+    assert "Разобрано" in r.text and "renderBarChart" in r.text
+    r = await client.get("/stats?days=999")  # неизвестный период → 30 дней
+    assert r.status_code == 200

@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # (заголовок X-Telegram-Bot-Api-Secret-Token). По умолчанию выводится из SECRET_KEY.
     webhook_secret: str | None = None
 
+    # Часовой пояс для статистики (границы суток на графиках)
+    timezone: str = "Europe/Moscow"
+
     web_host: str = "0.0.0.0"
     web_port: int = 8000
 

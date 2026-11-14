@@ -3,8 +3,10 @@
 import hmac
 import logging
 import secrets
+from datetime import timezone
 from pathlib import Path
 from typing import Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
@@ -15,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
+from app import stats as stats_module
 from app.config import Settings
 from app.db import Database, Message
 
@@ -69,6 +72,12 @@ def create_app(
     )
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
+    templates.env.filters["duration"] = stats_module.format_duration
+    try:
+        tz = ZoneInfo(settings.timezone)
+    except ZoneInfoNotFoundError:
+        logger.warning("Неизвестный часовой пояс %r, используется UTC", settings.timezone)
+        tz = ZoneInfo("UTC")
 
     @app.exception_handler(LoginRequired)
     async def _login_required(request: Request, exc: LoginRequired):
@@ -195,7 +204,7 @@ def create_app(
         operator: str = Depends(current_operator),
     ):
         ticket = await load_ticket(ticket_id)
-        await db.set_status(ticket_id, "closed")
+        await db.set_status(ticket_id, "closed", operator=operator)
         await db.mark_read(ticket_id)
         if notify:
             try:
@@ -219,6 +228,31 @@ def create_app(
             return RedirectResponse(f"/tickets/{current.id}", status_code=303)
         await db.set_status(ticket_id, "open")
         return RedirectResponse(f"/tickets/{ticket_id}", status_code=303)
+
+    @app.get("/stats", response_class=HTMLResponse)
+    async def stats_page(
+        request: Request, days: int = 30, operator: str = Depends(current_operator)
+    ):
+        if days not in stats_module.PERIODS:
+            days = 30
+        since = stats_module.period_start(days, tz).astimezone(timezone.utc)
+        rows = await db.stats_rows(since.isoformat(timespec="seconds"))
+        result = stats_module.compute(rows, days, tz)
+        chart = {
+            "kind": result.bucket_kind,
+            "buckets": [
+                {"label": b.label, "received": b.received, "closed": b.closed}
+                for b in result.buckets
+            ],
+        }
+        return render(
+            request,
+            "stats.html",
+            stats=result,
+            chart=chart,
+            periods=stats_module.PERIODS,
+            tz_name=settings.timezone,
+        )
 
     # --- JSON API для автообновления страниц -------------------------------
 

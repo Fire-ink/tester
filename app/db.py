@@ -23,9 +23,11 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    case,
     event,
     Text,
     func,
+    inspect,
     select,
     update,
 )
@@ -57,6 +59,8 @@ tickets = Table(
     Column("unread", Integer, nullable=False, server_default="0"),
     Column("created_at", String(32), nullable=False),
     Column("updated_at", String(32), nullable=False),
+    Column("closed_at", String(32)),
+    Column("closed_by", Text),
     CheckConstraint("status IN ('open', 'closed')", name="tickets_status_check"),
     Index("idx_tickets_user_status", "user_id", "status"),
 )
@@ -126,6 +130,8 @@ class Ticket:
     unread: int
     created_at: str
     updated_at: str
+    closed_at: str | None = None
+    closed_by: str | None = None
     user: User | None = None
     last_message: str | None = None
 
@@ -177,7 +183,27 @@ class Database:
                 return
             async with self.engine.begin() as conn:
                 await conn.run_sync(metadata.create_all)
+                await self._migrate(conn)
             self._ready = True
+
+    @staticmethod
+    async def _migrate(conn: AsyncConnection) -> None:
+        """Добавляет колонки, появившиеся после первого релиза (create_all их не добавит)."""
+        existing = await conn.run_sync(
+            lambda sync_conn: {c["name"] for c in inspect(sync_conn).get_columns("tickets")}
+        )
+        added = False
+        for name, ddl in (("closed_at", "VARCHAR(32)"), ("closed_by", "TEXT")):
+            if name not in existing:
+                await conn.exec_driver_sql(f"ALTER TABLE tickets ADD COLUMN {name} {ddl}")
+                added = True
+        if added:
+            # для заявок, закрытых до появления колонки, лучшая оценка — время последнего изменения
+            await conn.execute(
+                update(tickets)
+                .where(tickets.c.status == "closed", tickets.c.closed_at.is_(None))
+                .values(closed_at=tickets.c.updated_at)
+            )
 
     async def close(self) -> None:
         await self.engine.dispose()
@@ -359,13 +385,17 @@ class Database:
             ).one()
         return int(row[0]), int(row[1])
 
-    async def set_status(self, ticket_id: int, status: str) -> None:
+    async def set_status(self, ticket_id: int, status: str, operator: str | None = None) -> None:
         if status not in ("open", "closed"):
             raise ValueError(f"Unknown status: {status}")
+        now = _now()
+        values: dict = {"status": status, "updated_at": now}
+        if status == "closed":
+            values.update(closed_at=now, closed_by=operator)
+        else:
+            values.update(closed_at=None, closed_by=None)
         async with await self._begin() as conn:
-            await conn.execute(
-                update(tickets).where(tickets.c.id == ticket_id).values(status=status, updated_at=_now())
-            )
+            await conn.execute(update(tickets).where(tickets.c.id == ticket_id).values(**values))
 
     async def mark_read(self, ticket_id: int) -> None:
         async with await self._begin() as conn:
@@ -383,3 +413,60 @@ class Database:
                 )
             ).mappings().all()
         return [Message(**r) for r in rows]
+
+    # --- statistics --------------------------------------------------------
+
+    async def stats_rows(self, since: str) -> dict:
+        """Сырые данные для статистики за период, начиная с ``since`` (ISO, UTC).
+
+        Возвращает:
+        - tickets: заявки, созданные или закрытые в периоде, с временем первого ответа;
+        - replies: число ответов операторов в периоде по авторам;
+        - open_now / waiting_now: открытых заявок сейчас и сколько из них ждут ответа.
+        """
+        first_response = (
+            select(func.min(messages.c.created_at))
+            .where(messages.c.ticket_id == tickets.c.id, messages.c.direction == "out")
+            .scalar_subquery()
+        )
+        last_direction = (
+            select(messages.c.direction)
+            .where(messages.c.ticket_id == tickets.c.id)
+            .order_by(messages.c.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        async with await self._begin() as conn:
+            ticket_rows = (
+                await conn.execute(
+                    select(
+                        tickets.c.id,
+                        tickets.c.created_at,
+                        tickets.c.closed_at,
+                        tickets.c.closed_by,
+                        tickets.c.status,
+                        first_response.label("first_response_at"),
+                    ).where((tickets.c.created_at >= since) | (tickets.c.closed_at >= since))
+                )
+            ).mappings().all()
+            reply_rows = (
+                await conn.execute(
+                    select(messages.c.author, func.count())
+                    .where(messages.c.direction == "out", messages.c.created_at >= since)
+                    .group_by(messages.c.author)
+                )
+            ).all()
+            open_row = (
+                await conn.execute(
+                    select(
+                        func.count(),
+                        func.coalesce(func.sum(case((last_direction == "in", 1), else_=0)), 0),
+                    ).where(tickets.c.status == "open")
+                )
+            ).one()
+        return {
+            "tickets": [dict(r) for r in ticket_rows],
+            "replies": {author or "—": int(n) for author, n in reply_rows},
+            "open_now": int(open_row[0]),
+            "waiting_now": int(open_row[1]),
+        }
