@@ -90,16 +90,16 @@ def create_router(db: Database, settings: Settings) -> Router:
         )
 
         if settings.admin_chat_id:
-            link = f"{settings.public_url.rstrip('/')}/tickets/{ticket.id}"
             name = ticket.user.display_name if ticket.user else str(user.id)
+            text = (
+                f"🆕 Новая заявка №{ticket.id} от {escape(name)}\n\n"
+                f"{escape(describe_message(message)[:500])}"
+            )
+            if settings.base_url:
+                link = f"{settings.base_url}/tickets/{ticket.id}"
+                text += f'\n\n<a href="{escape(link)}">Открыть в панели</a>'
             try:
-                await bot.send_message(
-                    settings.admin_chat_id,
-                    f"🆕 Новая заявка №{ticket.id} от {escape(name)}\n\n"
-                    f"{escape(describe_message(message))[:500]}\n\n"
-                    f'<a href="{escape(link)}">Открыть в панели</a>',
-                    parse_mode="HTML",
-                )
+                await bot.send_message(settings.admin_chat_id, text, parse_mode="HTML")
             except Exception:  # уведомление не должно ломать приём заявки
                 logger.exception("Не удалось отправить уведомление в ADMIN_CHAT_ID")
 

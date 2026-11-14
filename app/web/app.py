@@ -1,11 +1,14 @@
 """Веб-панель оператора: список заявок, переписка и ответы клиентам от лица бота."""
 
+import hmac
 import logging
 import secrets
 from pathlib import Path
 from typing import Protocol
 
+from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
+from aiogram.types import Update
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,14 +44,27 @@ def message_to_dict(m: Message) -> dict:
     }
 
 
-def create_app(db: Database, bot: MessageSender, settings: Settings) -> FastAPI:
+WEBHOOK_PATH = "/telegram/webhook"
+
+
+def create_app(
+    db: Database,
+    bot: MessageSender,
+    settings: Settings,
+    dp: Dispatcher | None = None,
+) -> FastAPI:
+    """Собирает веб-приложение.
+
+    Если передан ``dp``, включается приём апдейтов Telegram через webhook
+    (режим для Vercel и других serverless-платформ).
+    """
     app = FastAPI(title="Support bot panel", docs_url=None, redoc_url=None)
     # same_site="lax" не даёт сторонним сайтам слать POST-формы от имени оператора (CSRF)
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.secret_key,
         same_site="lax",
-        https_only=settings.public_url.startswith("https://"),
+        https_only=(settings.base_url or "").startswith("https://"),
         max_age=60 * 60 * 24 * 7,
     )
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
@@ -218,7 +234,64 @@ def create_app(db: Database, bot: MessageSender, settings: Settings) -> FastAPI:
 
     @app.get("/api/tickets/unread")
     async def api_unread(operator: str = Depends(current_operator)):
-        tickets = await db.list_tickets("open")
-        return {"unread": sum(t.unread for t in tickets), "open": len(tickets)}
+        open_count, unread = await db.count_open()
+        return {"unread": unread, "open": open_count}
+
+    # --- Telegram webhook --------------------------------------------------
+
+    def webhook_url(request: Request) -> str:
+        base = settings.base_url
+        if not base:
+            # адрес, по которому оператор открыл панель
+            base = str(request.base_url).rstrip("/")
+            if not base.startswith(("http://localhost", "http://127.0.0.1")):
+                base = base.replace("http://", "https://", 1)
+        return base + WEBHOOK_PATH
+
+    if dp is not None:
+
+        @app.post(WEBHOOK_PATH)
+        async def telegram_webhook(request: Request):
+            token = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not hmac.compare_digest(token, settings.telegram_secret):
+                raise HTTPException(status_code=403)
+            update = Update.model_validate(await request.json(), context={"bot": bot})
+            try:
+                await dp.feed_update(bot, update)
+            except Exception:
+                # Отвечаем 200, иначе Telegram будет бесконечно повторять апдейт
+                logger.exception("Ошибка обработки апдейта %s", update.update_id)
+            return {"ok": True}
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request, operator: str = Depends(current_operator)):
+        info, error = None, None
+        try:
+            info = await bot.get_webhook_info()
+        except Exception as e:  # noqa: BLE001 — показываем любую ошибку оператору
+            error = str(e)
+        return render(
+            request,
+            "settings.html",
+            info=info,
+            error=error,
+            expected_url=webhook_url(request),
+            webhook_enabled=dp is not None,
+        )
+
+    @app.post("/settings/webhook")
+    async def set_webhook(request: Request, operator: str = Depends(current_operator)):
+        url = webhook_url(request)
+        try:
+            await bot.set_webhook(
+                url,
+                secret_token=settings.telegram_secret,
+                allowed_updates=["message"],
+                drop_pending_updates=False,
+            )
+            flash(request, f"Webhook установлен: {url}")
+        except TelegramAPIError as e:
+            flash(request, f"Telegram вернул ошибку: {e.message}", "error")
+        return RedirectResponse("/settings", status_code=303)
 
     return app

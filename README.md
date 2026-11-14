@@ -25,7 +25,31 @@ Telegram-бот принимает обращения клиентов и скл
 
 Команды бота: `/start` — приветствие, `/status` — статус текущей заявки.
 
-## Запуск
+## Деплой на Vercel
+
+На Vercel нет постоянно работающего процесса и постоянного диска, поэтому там
+бот получает сообщения через **webhook** (`/telegram/webhook`), а данные хранятся
+в **Postgres**. Точка входа — `api/index.py`, Vercel находит её сам.
+
+1. Импортируйте репозиторий в Vercel (Add New → Project). Framework Preset
+   определится как FastAPI, менять ничего не нужно.
+2. Подключите базу: вкладка **Storage** проекта → Create Database → **Neon** (Postgres)
+   → подключите к проекту. Vercel сам добавит переменную `DATABASE_URL`.
+   Таблицы создаются автоматически при первом запросе.
+3. В **Settings → Environment Variables** добавьте:
+   `BOT_TOKEN`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SECRET_KEY`
+   и при желании `ADMIN_CHAT_ID`.
+4. Сделайте Redeploy, чтобы переменные применились.
+5. Откройте production-адрес (`https://<проект>.vercel.app`), войдите и на
+   странице **Настройки** нажмите **«Установить webhook»**.
+   Напишите боту — заявка появится в панели.
+
+> Webhook должен указывать на **production-домен**. Адреса отдельных деплоев
+> (`…-git-…vercel.app`) закрыты Deployment Protection, и Telegram до них не достучится.
+> Если у бота есть webhook, `python -m app` локально сообщения получать не будет —
+> для разработки заведите отдельного тестового бота.
+
+## Локальный запуск
 
 ```bash
 python3 -m venv .venv
@@ -35,26 +59,29 @@ cp .env.example .env   # заполните BOT_TOKEN, ADMIN_PASSWORD, SECRET_KE
 python -m app
 ```
 
-Панель откроется на http://localhost:8000.
-Бот и панель работают в одном процессе (бот — через long polling,
-публичный адрес для него не нужен).
+Панель откроется на http://localhost:8000. Локально бот работает через
+long polling (публичный адрес не нужен), данные — в файле SQLite.
 
 ## Тесты
 
 ```bash
 pip install -r requirements-dev.txt
 pytest
+# те же тесты на Postgres:
+TEST_DATABASE_URL=postgresql://user@localhost/test pytest
 ```
 
 ## Структура
 
 | Путь | Что внутри |
 |---|---|
-| `app/__main__.py` | точка входа: запускает бота и веб-сервер |
+| `api/index.py` | точка входа для Vercel (webhook) |
+| `app/__main__.py` | локальный запуск: polling + веб-сервер |
+| `app/factory.py` | сборка БД, бота и веб-приложения |
 | `app/config.py` | настройки из `.env` |
-| `app/db.py` | SQLite: клиенты, заявки, сообщения |
+| `app/db.py` | SQLAlchemy: клиенты, заявки, сообщения (SQLite / Postgres) |
 | `app/bot/handlers.py` | обработчики сообщений бота |
-| `app/web/app.py` | FastAPI-панель оператора и JSON API |
+| `app/web/app.py` | FastAPI-панель оператора, webhook и JSON API |
 | `app/web/templates`, `app/web/static` | HTML-шаблоны, стили, JS |
 
 ## Что дальше
@@ -62,5 +89,4 @@ pytest
 - Скачивание и показ вложений (фото/документы) в панели, отправка файлов оператором.
 - Несколько операторов с отдельными учётками и назначением заявок.
 - Шаблоны быстрых ответов, поиск по заявкам.
-- Webhook вместо polling и Docker-образ для деплоя.
 - Миграции схемы БД (Alembic) при переходе на PostgreSQL.

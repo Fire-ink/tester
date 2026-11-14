@@ -1,4 +1,4 @@
-"""Хранилище заявок на SQLite.
+"""Хранилище заявок (SQLAlchemy Core): SQLite локально, PostgreSQL в продакшене.
 
 Модель данных:
 - users     — клиенты, написавшие боту (id = Telegram user id);
@@ -8,47 +8,97 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import aiosqlite
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    event,
+    Text,
+    func,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id          INTEGER PRIMARY KEY,
-    chat_id     INTEGER NOT NULL,
-    username    TEXT,
-    first_name  TEXT,
-    last_name   TEXT,
-    created_at  TEXT NOT NULL
-);
+metadata = MetaData()
 
-CREATE TABLE IF NOT EXISTS tickets (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id     INTEGER NOT NULL REFERENCES users(id),
-    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
-    unread      INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tickets_user_status ON tickets(user_id, status);
+users = Table(
+    "users",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=False),
+    Column("chat_id", BigInteger, nullable=False),
+    Column("username", Text),
+    Column("first_name", Text),
+    Column("last_name", Text),
+    Column("created_at", String(32), nullable=False),
+)
 
-CREATE TABLE IF NOT EXISTS messages (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ticket_id       INTEGER NOT NULL REFERENCES tickets(id),
-    direction       TEXT NOT NULL CHECK (direction IN ('in', 'out')),
-    text            TEXT NOT NULL,
-    author          TEXT,
-    tg_message_id   INTEGER,
-    created_at      TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_messages_ticket ON messages(ticket_id, id);
-"""
+tickets = Table(
+    "tickets",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("status", String(16), nullable=False, server_default="open"),
+    Column("unread", Integer, nullable=False, server_default="0"),
+    Column("created_at", String(32), nullable=False),
+    Column("updated_at", String(32), nullable=False),
+    CheckConstraint("status IN ('open', 'closed')", name="tickets_status_check"),
+    Index("idx_tickets_user_status", "user_id", "status"),
+)
+
+messages = Table(
+    "messages",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("ticket_id", Integer, ForeignKey("tickets.id"), nullable=False),
+    Column("direction", String(8), nullable=False),
+    Column("text", Text, nullable=False),
+    Column("author", Text),
+    Column("tg_message_id", BigInteger),
+    Column("created_at", String(32), nullable=False),
+    CheckConstraint("direction IN ('in', 'out')", name="messages_direction_check"),
+    Index("idx_messages_ticket", "ticket_id", "id"),
+)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sqlite_foreign_keys(dbapi_conn, _record) -> None:
+    cur = dbapi_conn.cursor()
+    cur.execute("PRAGMA foreign_keys = ON")
+    cur.close()
+
+
+def normalize_database_url(url: str) -> str:
+    """Приводит адрес БД к async-драйверу SQLAlchemy.
+
+    - ``postgres://…`` / ``postgresql://…`` (так их выдают Neon/Vercel) → psycopg 3;
+    - путь к файлу или ``:memory:`` → SQLite через aiosqlite.
+    """
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    if "://" not in url:
+        return f"sqlite+aiosqlite:///{url}"
+    return url
 
 
 @dataclass
@@ -92,29 +142,52 @@ class Message:
 
 
 class Database:
-    def __init__(self, path: str) -> None:
-        self.path = path
-        self._conn: aiosqlite.Connection | None = None
+    def __init__(self, url: str) -> None:
+        self.url = normalize_database_url(url)
+        parsed = make_url(self.url)
+        self.dialect = parsed.get_backend_name()
+
+        kwargs: dict = {}
+        if self.dialect == "sqlite":
+            db_path = parsed.database
+            if db_path and db_path != ":memory:":
+                os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+            else:
+                # одна общая in-memory база на всё приложение (нужно для тестов)
+                from sqlalchemy.pool import StaticPool
+
+                kwargs["poolclass"] = StaticPool
+        else:
+            # Serverless (Vercel): не держим пул между вызовами функции,
+            # пулингом занимается сама БД (например, pooled-адрес Neon).
+            kwargs["poolclass"] = NullPool
+
+        self.engine: AsyncEngine = create_async_engine(self.url, **kwargs)
+        if self.dialect == "sqlite":
+            event.listen(self.engine.sync_engine, "connect", _sqlite_foreign_keys)
+        self._ready = False
+        self._lock = asyncio.Lock()
 
     async def connect(self) -> None:
-        if self.path != ":memory:":
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        self._conn = await aiosqlite.connect(self.path)
-        self._conn.row_factory = aiosqlite.Row
-        await self._conn.execute("PRAGMA foreign_keys = ON")
-        await self._conn.executescript(SCHEMA)
-        await self._conn.commit()
+        """Создаёт таблицы, если их нет. Вызывается автоматически при первом запросе."""
+        if self._ready:
+            return
+        async with self._lock:
+            if self._ready:
+                return
+            async with self.engine.begin() as conn:
+                await conn.run_sync(metadata.create_all)
+            self._ready = True
 
     async def close(self) -> None:
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+        await self.engine.dispose()
 
-    @property
-    def conn(self) -> aiosqlite.Connection:
-        if self._conn is None:
-            raise RuntimeError("Database is not connected")
-        return self._conn
+    async def _begin(self):
+        await self.connect()
+        return self.engine.begin()
+
+    def _insert(self, table: Table):
+        return (pg_insert if self.dialect == "postgresql" else sqlite_insert)(table)
 
     # --- users -------------------------------------------------------------
 
@@ -126,34 +199,48 @@ class Database:
         first_name: str | None,
         last_name: str | None,
     ) -> None:
-        await self.conn.execute(
-            """
-            INSERT INTO users (id, chat_id, username, first_name, last_name, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                chat_id = excluded.chat_id,
-                username = excluded.username,
-                first_name = excluded.first_name,
-                last_name = excluded.last_name
-            """,
-            (user_id, chat_id, username, first_name, last_name, _now()),
+        stmt = self._insert(users).values(
+            id=user_id,
+            chat_id=chat_id,
+            username=username,
+            first_name=first_name,
+            last_name=last_name,
+            created_at=_now(),
         )
-        await self.conn.commit()
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[users.c.id],
+            set_={
+                "chat_id": stmt.excluded.chat_id,
+                "username": stmt.excluded.username,
+                "first_name": stmt.excluded.first_name,
+                "last_name": stmt.excluded.last_name,
+            },
+        )
+        async with await self._begin() as conn:
+            await conn.execute(stmt)
 
     async def get_user(self, user_id: int) -> User | None:
-        async with self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)) as cur:
-            row = await cur.fetchone()
-        return User(**dict(row)) if row else None
+        async with await self._begin() as conn:
+            row = (await conn.execute(select(users).where(users.c.id == user_id))).mappings().first()
+        return User(**row) if row else None
 
     # --- tickets -----------------------------------------------------------
 
+    @staticmethod
+    async def _open_ticket_id(conn: AsyncConnection, user_id: int) -> int | None:
+        return (
+            await conn.execute(
+                select(tickets.c.id)
+                .where(tickets.c.user_id == user_id, tickets.c.status == "open")
+                .order_by(tickets.c.id.desc())
+                .limit(1)
+            )
+        ).scalar()
+
     async def get_open_ticket(self, user_id: int) -> Ticket | None:
-        async with self.conn.execute(
-            "SELECT * FROM tickets WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
-            (user_id,),
-        ) as cur:
-            row = await cur.fetchone()
-        return Ticket(**dict(row)) if row else None
+        async with await self._begin() as conn:
+            ticket_id = await self._open_ticket_id(conn, user_id)
+        return await self.get_ticket(ticket_id) if ticket_id else None
 
     async def add_incoming_message(
         self, user_id: int, text: str, tg_message_id: int | None
@@ -163,28 +250,31 @@ class Database:
         Возвращает (заявка, создана_ли_новая).
         """
         now = _now()
-        ticket = await self.get_open_ticket(user_id)
-        created = ticket is None
-        if created:
-            cur = await self.conn.execute(
-                "INSERT INTO tickets (user_id, status, unread, created_at, updated_at) "
-                "VALUES (?, 'open', 0, ?, ?)",
-                (user_id, now, now),
+        async with await self._begin() as conn:
+            ticket_id = await self._open_ticket_id(conn, user_id)
+            created = ticket_id is None
+            if created:
+                ticket_id = (
+                    await conn.execute(
+                        tickets.insert()
+                        .values(user_id=user_id, status="open", unread=0, created_at=now, updated_at=now)
+                        .returning(tickets.c.id)
+                    )
+                ).scalar_one()
+            await conn.execute(
+                messages.insert().values(
+                    ticket_id=ticket_id,
+                    direction="in",
+                    text=text,
+                    tg_message_id=tg_message_id,
+                    created_at=now,
+                )
             )
-            ticket_id = cur.lastrowid
-        else:
-            ticket_id = ticket.id
-
-        await self.conn.execute(
-            "INSERT INTO messages (ticket_id, direction, text, tg_message_id, created_at) "
-            "VALUES (?, 'in', ?, ?, ?)",
-            (ticket_id, text, tg_message_id, now),
-        )
-        await self.conn.execute(
-            "UPDATE tickets SET unread = unread + 1, updated_at = ? WHERE id = ?",
-            (now, ticket_id),
-        )
-        await self.conn.commit()
+            await conn.execute(
+                update(tickets)
+                .where(tickets.c.id == ticket_id)
+                .values(unread=tickets.c.unread + 1, updated_at=now)
+            )
         result = await self.get_ticket(ticket_id)
         assert result is not None
         return result, created
@@ -193,15 +283,7 @@ class Database:
         self, ticket_id: int, text: str, author: str, tg_message_id: int | None
     ) -> Message:
         now = _now()
-        cur = await self.conn.execute(
-            "INSERT INTO messages (ticket_id, direction, text, author, tg_message_id, created_at) "
-            "VALUES (?, 'out', ?, ?, ?, ?)",
-            (ticket_id, text, author, tg_message_id, now),
-        )
-        await self.conn.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket_id))
-        await self.conn.commit()
-        return Message(
-            id=cur.lastrowid,
+        values = dict(
             ticket_id=ticket_id,
             direction="out",
             text=text,
@@ -209,36 +291,49 @@ class Database:
             tg_message_id=tg_message_id,
             created_at=now,
         )
+        async with await self._begin() as conn:
+            msg_id = (
+                await conn.execute(messages.insert().values(**values).returning(messages.c.id))
+            ).scalar_one()
+            await conn.execute(update(tickets).where(tickets.c.id == ticket_id).values(updated_at=now))
+        return Message(id=msg_id, **values)
 
     async def get_ticket(self, ticket_id: int) -> Ticket | None:
-        async with self.conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)) as cur:
-            row = await cur.fetchone()
+        async with await self._begin() as conn:
+            row = (
+                await conn.execute(select(tickets).where(tickets.c.id == ticket_id))
+            ).mappings().first()
         if not row:
             return None
-        ticket = Ticket(**dict(row))
+        ticket = Ticket(**row)
         ticket.user = await self.get_user(ticket.user_id)
         return ticket
 
     async def list_tickets(self, status: str | None = None) -> list[Ticket]:
-        query = """
-            SELECT t.*,
-                   u.chat_id AS u_chat_id, u.username AS u_username,
-                   u.first_name AS u_first_name, u.last_name AS u_last_name,
-                   u.created_at AS u_created_at,
-                   (SELECT text FROM messages m WHERE m.ticket_id = t.id
-                     ORDER BY m.id DESC LIMIT 1) AS last_message
-            FROM tickets t JOIN users u ON u.id = t.user_id
-        """
-        params: tuple = ()
+        last_message = (
+            select(messages.c.text)
+            .where(messages.c.ticket_id == tickets.c.id)
+            .order_by(messages.c.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        query = select(
+            tickets,
+            users.c.chat_id.label("u_chat_id"),
+            users.c.username.label("u_username"),
+            users.c.first_name.label("u_first_name"),
+            users.c.last_name.label("u_last_name"),
+            users.c.created_at.label("u_created_at"),
+            last_message.label("last_message"),
+        ).join(users, users.c.id == tickets.c.user_id)
         if status:
-            query += " WHERE t.status = ?"
-            params = (status,)
-        query += " ORDER BY t.unread > 0 DESC, t.updated_at DESC"
+            query = query.where(tickets.c.status == status)
+        query = query.order_by((tickets.c.unread > 0).desc(), tickets.c.updated_at.desc())
 
-        async with self.conn.execute(query, params) as cur:
-            rows = await cur.fetchall()
+        async with await self._begin() as conn:
+            rows = (await conn.execute(query)).mappings().all()
 
-        tickets = []
+        result = []
         for row in rows:
             r = dict(row)
             user = User(
@@ -249,28 +344,42 @@ class Database:
                 last_name=r.pop("u_last_name"),
                 created_at=r.pop("u_created_at"),
             )
-            tickets.append(Ticket(**r, user=user))
-        return tickets
+            result.append(Ticket(**r, user=user))
+        return result
+
+    async def count_open(self) -> tuple[int, int]:
+        """(число открытых заявок, суммарно непрочитанных сообщений в них)."""
+        async with await self._begin() as conn:
+            row = (
+                await conn.execute(
+                    select(func.count(), func.coalesce(func.sum(tickets.c.unread), 0)).where(
+                        tickets.c.status == "open"
+                    )
+                )
+            ).one()
+        return int(row[0]), int(row[1])
 
     async def set_status(self, ticket_id: int, status: str) -> None:
         if status not in ("open", "closed"):
             raise ValueError(f"Unknown status: {status}")
-        await self.conn.execute(
-            "UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?",
-            (status, _now(), ticket_id),
-        )
-        await self.conn.commit()
+        async with await self._begin() as conn:
+            await conn.execute(
+                update(tickets).where(tickets.c.id == ticket_id).values(status=status, updated_at=_now())
+            )
 
     async def mark_read(self, ticket_id: int) -> None:
-        await self.conn.execute("UPDATE tickets SET unread = 0 WHERE id = ?", (ticket_id,))
-        await self.conn.commit()
+        async with await self._begin() as conn:
+            await conn.execute(update(tickets).where(tickets.c.id == ticket_id).values(unread=0))
 
     # --- messages ----------------------------------------------------------
 
     async def list_messages(self, ticket_id: int, after_id: int = 0) -> list[Message]:
-        async with self.conn.execute(
-            "SELECT * FROM messages WHERE ticket_id = ? AND id > ? ORDER BY id",
-            (ticket_id, after_id),
-        ) as cur:
-            rows = await cur.fetchall()
-        return [Message(**dict(r)) for r in rows]
+        async with await self._begin() as conn:
+            rows = (
+                await conn.execute(
+                    select(messages)
+                    .where(messages.c.ticket_id == ticket_id, messages.c.id > after_id)
+                    .order_by(messages.c.id)
+                )
+            ).mappings().all()
+        return [Message(**r) for r in rows]

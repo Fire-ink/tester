@@ -1,12 +1,14 @@
 from types import SimpleNamespace
 
+import os
+
 import httpx
 import pytest
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
 
 from app.config import Settings
-from app.db import Database
+from app.db import Database, metadata
 from app.web.app import create_app
 
 
@@ -14,6 +16,19 @@ class FakeBot:
     def __init__(self) -> None:
         self.sent: list[tuple[int, str]] = []
         self.fail_with: Exception | None = None
+        self.webhook: dict | None = None
+
+    async def get_webhook_info(self):
+        return SimpleNamespace(
+            url=(self.webhook or {}).get("url", ""),
+            pending_update_count=0,
+            last_error_message=None,
+            last_error_date=None,
+        )
+
+    async def set_webhook(self, url, **kwargs):
+        self.webhook = {"url": url, **kwargs}
+        return True
 
     async def send_message(self, chat_id: int, text: str, **kwargs):
         if self.fail_with:
@@ -31,7 +46,12 @@ def settings() -> Settings:
 
 @pytest.fixture
 async def db():
-    database = Database(":memory:")
+    # TEST_DATABASE_URL=postgresql://… — прогнать тесты на Postgres
+    url = os.environ.get("TEST_DATABASE_URL", ":memory:")
+    database = Database(url)
+    if database.dialect == "postgresql":
+        async with database.engine.begin() as conn:
+            await conn.run_sync(metadata.drop_all)
     await database.connect()
     yield database
     await database.close()
@@ -43,8 +63,21 @@ def bot() -> FakeBot:
 
 
 @pytest.fixture
-async def client(db, bot, settings):
-    app = create_app(db, bot, settings)
+def dp():
+    return RecordingDispatcher()
+
+
+class RecordingDispatcher:
+    def __init__(self):
+        self.updates = []
+
+    async def feed_update(self, bot, update):
+        self.updates.append(update)
+
+
+@pytest.fixture
+async def client(db, bot, settings, dp):
+    app = create_app(db, bot, settings, dp=dp)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -156,3 +189,43 @@ async def test_unknown_ticket_404(client):
     await login(client)
     r = await client.get("/tickets/999")
     assert r.status_code == 404
+
+
+async def test_webhook_requires_secret(client, settings, dp):
+    payload = {"update_id": 1}
+    r = await client.post("/telegram/webhook", json=payload)
+    assert r.status_code == 403
+    r = await client.post(
+        "/telegram/webhook",
+        json=payload,
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+    )
+    assert r.status_code == 403
+    assert dp.updates == []
+
+    r = await client.post(
+        "/telegram/webhook",
+        json=payload,
+        headers={"X-Telegram-Bot-Api-Secret-Token": settings.telegram_secret},
+    )
+    assert r.status_code == 200
+    assert [u.update_id for u in dp.updates] == [1]
+
+
+async def test_set_webhook_from_settings_page(client, bot, settings, monkeypatch):
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "my-bot.vercel.app")
+    await login(client)
+    r = await client.get("/settings")
+    assert "https://my-bot.vercel.app/telegram/webhook" in r.text
+
+    await client.post("/settings/webhook")
+    assert bot.webhook["url"] == "https://my-bot.vercel.app/telegram/webhook"
+    assert bot.webhook["secret_token"] == settings.telegram_secret
+
+
+def test_database_url_normalization():
+    from app.db import normalize_database_url as n
+
+    assert n("postgres://u:p@h/db?sslmode=require") == "postgresql+psycopg://u:p@h/db?sslmode=require"
+    assert n("postgresql://u@h/db") == "postgresql+psycopg://u@h/db"
+    assert n("data/bot.db") == "sqlite+aiosqlite:///data/bot.db"

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Настройки{% endblock %}
+{% block content %}
+<a href="/tickets" class="muted">← Все заявки</a>
+<h1>Telegram webhook</h1>
+
+{% if error %}
+  <div class="flash flash-error">Не удалось получить данные от Telegram: {{ error }}</div>
+{% endif %}
+
+{% if info %}
+<dl class="card kv">
+  <dt>Текущий адрес</dt>
+  <dd>{{ info.url or "не установлен" }}
+    {% if info.url and info.url != expected_url %}<span class="pill">не совпадает с этим сайтом</span>{% endif %}
+    {% if info.url == expected_url %}<span class="pill pill-open">ок</span>{% endif %}
+  </dd>
+  <dt>Ожидают доставки</dt><dd>{{ info.pending_update_count }}</dd>
+  {% if info.last_error_message %}
+  <dt>Последняя ошибка</dt>
+  <dd class="error-text">{{ info.last_error_message }}
+    {% if info.last_error_date %}(<time datetime="{{ info.last_error_date.isoformat() }}"></time>){% endif %}
+  </dd>
+  {% endif %}
+</dl>
+{% endif %}
+
+{% if webhook_enabled %}
+<form method="post" action="/settings/webhook" class="settings-form">
+  <p class="muted">Telegram будет присылать сообщения клиентов на<br><code>{{ expected_url }}</code></p>
+  <button class="primary">Установить webhook</button>
+</form>
+{% else %}
+<p class="muted">Приложение запущено в режиме polling (<code>python -m app</code>) — webhook не используется.</p>
+{% endif %}
+{% endblock %}
