@@ -1,0 +1,158 @@
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import SendMessage
+
+from app.config import Settings
+from app.db import Database
+from app.web.app import create_app
+
+
+class FakeBot:
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, str]] = []
+        self.fail_with: Exception | None = None
+
+    async def send_message(self, chat_id: int, text: str, **kwargs):
+        if self.fail_with:
+            raise self.fail_with
+        self.sent.append((chat_id, text))
+        return SimpleNamespace(message_id=len(self.sent))
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(
+        bot_token="1:test", admin_username="admin", admin_password="secret", secret_key="k"
+    )
+
+
+@pytest.fixture
+async def db():
+    database = Database(":memory:")
+    await database.connect()
+    yield database
+    await database.close()
+
+
+@pytest.fixture
+def bot() -> FakeBot:
+    return FakeBot()
+
+
+@pytest.fixture
+async def client(db, bot, settings):
+    app = create_app(db, bot, settings)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+async def login(client):
+    r = await client.post("/login", data={"username": "admin", "password": "secret"})
+    assert r.status_code == 303 and r.headers["location"] == "/tickets"
+
+
+async def make_ticket(db, user_id=42, text="Нужна помощь"):
+    await db.upsert_user(user_id, user_id, "client", "Иван", None)
+    ticket, _ = await db.add_incoming_message(user_id, text, tg_message_id=1)
+    return ticket
+
+
+# --- db ---------------------------------------------------------------------
+
+
+async def test_messages_go_to_single_open_ticket(db):
+    await db.upsert_user(1, 1, None, "A", None)
+    t1, created1 = await db.add_incoming_message(1, "первое", 1)
+    t2, created2 = await db.add_incoming_message(1, "второе", 2)
+    assert created1 and not created2
+    assert t1.id == t2.id
+    assert t2.unread == 2
+
+    await db.set_status(t1.id, "closed")
+    t3, created3 = await db.add_incoming_message(1, "новый вопрос", 3)
+    assert created3 and t3.id != t1.id
+
+
+async def test_list_tickets_includes_user_and_last_message(db):
+    ticket = await make_ticket(db)
+    await db.add_outgoing_message(ticket.id, "Ответ", author="admin", tg_message_id=5)
+    [listed] = await db.list_tickets("open")
+    assert listed.user.display_name == "Иван (@client)"
+    assert listed.last_message == "Ответ"
+
+
+# --- web --------------------------------------------------------------------
+
+
+async def test_pages_require_login(client):
+    r = await client.get("/tickets")
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    r = await client.get("/api/tickets/unread")
+    assert r.status_code == 401
+
+
+async def test_wrong_password_rejected(client):
+    r = await client.post("/login", data={"username": "admin", "password": "nope"})
+    assert r.headers["location"] == "/login"
+    r = await client.get("/tickets")
+    assert r.headers["location"] == "/login"
+
+
+async def test_reply_sends_message_from_bot(client, db, bot):
+    ticket = await make_ticket(db)
+    await login(client)
+
+    r = await client.get("/tickets")
+    assert "Нужна помощь" in r.text
+
+    r = await client.get(f"/tickets/{ticket.id}")
+    assert r.status_code == 200
+    assert (await db.get_ticket(ticket.id)).unread == 0
+
+    r = await client.post(f"/tickets/{ticket.id}/reply", data={"text": "  Здравствуйте!  "})
+    assert r.status_code == 303
+    assert bot.sent == [(42, "Здравствуйте!")]
+
+    messages = await db.list_messages(ticket.id)
+    assert [(m.direction, m.text, m.author) for m in messages] == [
+        ("in", "Нужна помощь", None),
+        ("out", "Здравствуйте!", "admin"),
+    ]
+
+    r = await client.get(f"/api/tickets/{ticket.id}/messages", params={"after": messages[0].id})
+    assert [m["text"] for m in r.json()["messages"]] == ["Здравствуйте!"]
+
+
+async def test_reply_when_user_blocked_bot(client, db, bot):
+    ticket = await make_ticket(db)
+    await login(client)
+    bot.fail_with = TelegramForbiddenError(
+        method=SendMessage(chat_id=42, text="x"), message="Forbidden: bot was blocked by the user"
+    )
+    await client.post(f"/tickets/{ticket.id}/reply", data={"text": "привет"})
+    assert len(await db.list_messages(ticket.id)) == 1  # ответ не сохранён
+
+    r = await client.get(f"/tickets/{ticket.id}")
+    assert "заблокировал бота" in r.text
+
+
+async def test_close_and_reopen(client, db, bot):
+    ticket = await make_ticket(db)
+    await login(client)
+
+    await client.post(f"/tickets/{ticket.id}/close", data={"notify": "1"})
+    assert (await db.get_ticket(ticket.id)).status == "closed"
+    assert "закрыта" in bot.sent[-1][1]
+
+    await client.post(f"/tickets/{ticket.id}/reopen")
+    assert (await db.get_ticket(ticket.id)).status == "open"
+
+
+async def test_unknown_ticket_404(client):
+    await login(client)
+    r = await client.get("/tickets/999")
+    assert r.status_code == 404

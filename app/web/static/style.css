@@ -1,0 +1,58 @@
+:root {
+  --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #6b7385; --border: #e2e5eb;
+  --accent: #2a7de1; --accent-text: #fff; --in: #fff; --out: #dcecff;
+  --error-bg: #fdecec; --error: #b42318; --info-bg: #eaf3ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2128; --text: #e6e8ec; --muted: #9098a8; --border: #2c313a;
+    --accent: #4b93ea; --in: #232832; --out: #1f3a5c;
+    --error-bg: #3a1d1d; --error: #ff8a80; --info-bg: #1d2b3d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+a { color: inherit; text-decoration: none; }
+.container { max-width: 860px; margin: 0 auto; padding: 16px; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--border); }
+.brand { font-weight: 600; }
+.spacer { flex: 1; }
+.muted { color: var(--muted); font-size: 13px; }
+button { font: inherit; padding: 7px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.link { border: 0; background: none; color: var(--muted); padding: 0; }
+input, textarea { font: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+.login { max-width: 360px; margin: 10vh auto 0; display: grid; gap: 12px; }
+.login h1 { margin: 0 0 4px; font-size: 20px; }
+.login label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.flash { padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; background: var(--info-bg); }
+.flash-error { background: var(--error-bg); color: var(--error); }
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.tabs a { padding: 6px 12px; border-radius: 8px; color: var(--muted); }
+.tabs a.active { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+.empty { color: var(--muted); text-align: center; padding: 40px 0; }
+.ticket-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ticket-row a { display: block; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.ticket-row.unread a { border-left: 3px solid var(--accent); }
+.ticket-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.preview { color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge { background: var(--accent); color: var(--accent-text); border-radius: 10px; padding: 0 7px; font-size: 12px; }
+.pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); font-weight: normal; vertical-align: middle; }
+.pill-open { color: #1a7f37; border-color: #1a7f37; }
+.ticket-header h1 { margin: 6px 0 2px; font-size: 22px; }
+.ticket-header p { margin: 0 0 10px; }
+.actions form { display: flex; gap: 10px; align-items: center; }
+label.inline { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+label.inline input { width: auto; }
+.chat { margin: 14px 0; padding: 14px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: 80%; display: flex; flex-direction: column; }
+.msg-in { align-self: flex-start; }
+.msg-out { align-self: flex-end; align-items: flex-end; }
+.bubble { padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; border: 1px solid var(--border); }
+.msg-in .bubble { background: var(--in); }
+.msg-out .bubble { background: var(--out); border-color: transparent; }
+.meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.reply { display: flex; gap: 8px; align-items: flex-end; }
+.reply textarea { resize: vertical; }
+@media (max-width: 600px) { .msg { max-width: 92%; } .reply { flex-direction: column; align-items: stretch; } }

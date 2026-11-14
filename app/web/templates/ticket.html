@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Заявка №{{ ticket.id }}{% endblock %}
+{% block content %}
+<div class="ticket-header">
+  <a href="/tickets" class="muted">← Все заявки</a>
+  <h1>Заявка №{{ ticket.id }}
+    <span class="pill {{ 'pill-open' if ticket.status == 'open' }}">{{ 'открыта' if ticket.status == 'open' else 'закрыта' }}</span>
+  </h1>
+  <p class="muted">
+    {{ ticket.user.display_name }} · Telegram ID {{ ticket.user.id }} ·
+    создана <time datetime="{{ ticket.created_at }}">{{ ticket.created_at }}</time>
+  </p>
+  <div class="actions">
+    {% if ticket.status == "open" %}
+    <form method="post" action="/tickets/{{ ticket.id }}/close">
+      <label class="inline"><input type="checkbox" name="notify" value="1" checked> уведомить клиента</label>
+      <button>Закрыть заявку</button>
+    </form>
+    {% else %}
+    <form method="post" action="/tickets/{{ ticket.id }}/reopen"><button>Открыть заново</button></form>
+    {% endif %}
+  </div>
+</div>
+
+<section id="chat" class="chat" data-ticket="{{ ticket.id }}"
+         data-last-id="{{ messages[-1].id if messages else 0 }}">
+  {% for m in messages %}
+  <div class="msg msg-{{ m.direction }}">
+    <div class="bubble">{{ m.text }}</div>
+    <div class="meta">
+      {{ m.author if m.direction == 'out' else 'клиент' }} ·
+      <time datetime="{{ m.created_at }}">{{ m.created_at }}</time>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+
+<form class="reply" method="post" action="/tickets/{{ ticket.id }}/reply">
+  <textarea name="text" rows="3" maxlength="{{ max_length }}" required
+            placeholder="Ответ клиенту — уйдёт от имени бота. Ctrl+Enter — отправить"></textarea>
+  <button class="primary">Отправить</button>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>watchChat(document.getElementById("chat"));</script>
+{% endblock %}

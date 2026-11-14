@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Заявки{% endblock %} · Панель оператора</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+  {% if operator %}
+  <header class="topbar">
+    <a class="brand" href="/tickets">Заявки</a>
+    <span class="spacer"></span>
+    <span class="muted">{{ operator }}</span>
+    <form method="post" action="/logout"><button class="link">Выйти</button></form>
+  </header>
+  {% endif %}
+  <main class="container">
+    {% for m in flash_messages %}
+      <div class="flash flash-{{ m.kind }}">{{ m.text }}</div>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+  <script src="{{ url_for('static', path='app.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

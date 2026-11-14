@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<nav class="tabs">
+  {% for key, label in [("open", "Открытые"), ("closed", "Закрытые"), ("all", "Все")] %}
+    <a href="/tickets?status={{ key }}" class="{{ 'active' if status == key }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% if not tickets %}
+  <p class="empty">Заявок нет.</p>
+{% else %}
+<ul class="ticket-list">
+  {% for t in tickets %}
+  <li class="ticket-row {{ 'unread' if t.unread }}">
+    <a href="/tickets/{{ t.id }}">
+      <div class="ticket-head">
+        <strong>№{{ t.id }}</strong>
+        <span>{{ t.user.display_name }}</span>
+        {% if t.unread %}<span class="badge">{{ t.unread }}</span>{% endif %}
+        {% if t.status == "closed" %}<span class="pill">закрыта</span>{% endif %}
+        <span class="spacer"></span>
+        <time class="muted" datetime="{{ t.updated_at }}">{{ t.updated_at }}</time>
+      </div>
+      <div class="preview">{{ (t.last_message or "")[:160] }}</div>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>watchUnread();</script>
+{% endblock %}
