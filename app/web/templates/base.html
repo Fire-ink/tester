@@ -3,17 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Заявки{% endblock %} · Панель оператора</title>
+  <title>{% block title %}Заявки{% endblock %} · Панель заявок</title>
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
 </head>
 <body>
-  {% if operator %}
+  {% if me %}
+  {% set path = request.url.path %}
   <header class="topbar">
-    <a class="brand" href="/tickets">Заявки</a>
+    <a class="brand" href="/">Панель заявок</a>
+    <nav class="nav">
+      <a href="/" class="{{ 'active' if path == '/' }}">Главная</a>
+      <a href="/tickets" class="{{ 'active' if path.startswith('/tickets') }}">Заявки</a>
+      <a href="/stats" class="{{ 'active' if path.startswith('/stats') }}">Статистика</a>
+      {% if me.is_admin %}
+      <a href="/settings" class="{{ 'active' if path.startswith('/settings') }}">Настройки</a>
+      {% endif %}
+    </nav>
     <span class="spacer"></span>
-    <a class="muted" href="/stats">Статистика</a>
-    <a class="muted" href="/settings">Настройки</a>
-    <span class="muted">{{ operator }}</span>
+    <a class="me {{ 'active' if path.startswith('/account') }}" href="/account" title="Профиль">
+      <span class="avatar" aria-hidden="true">{{ me.name[:1] | upper }}</span>
+      <span class="me-name">{{ me.name }}</span>
+    </a>
     <form method="post" action="/logout"><button class="link">Выйти</button></form>
   </header>
   {% endif %}

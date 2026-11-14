@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% block title %}Главная{% endblock %}
+{% block content %}
+<h1 class="page-title">Здравствуйте, {{ me.name }}</h1>
+
+<section class="kpis" aria-label="Сводка за сегодня">
+  <a class="kpi kpi-link" href="/tickets?status=open">
+    <div class="kpi-label">Открыто сейчас</div>
+    <div class="kpi-value">{{ today.open_now }}</div>
+    <div class="kpi-note">{{ today.waiting_now }} ждут ответа</div>
+  </a>
+  <div class="kpi">
+    <div class="kpi-label">Поступило сегодня</div>
+    <div class="kpi-value">{{ today.received }}</div>
+    <div class="kpi-note">первый ответ — {{ today.first_response_median | duration }}</div>
+  </div>
+  <a class="kpi kpi-link" href="/stats?days=7">
+    <div class="kpi-label">Разобрано сегодня</div>
+    <div class="kpi-value">{{ today.closed }}</div>
+    <div class="kpi-note">подробнее в статистике</div>
+  </a>
+  {% set mine = activity.get(me.login) %}
+  <div class="kpi">
+    <div class="kpi-label">Вы за 30 дней</div>
+    <div class="kpi-value">{{ mine.closed if mine else 0 }}</div>
+    <div class="kpi-note">разобрано · {{ mine.replies if mine else 0 }} ответов</div>
+  </div>
+</section>
+
+{% if me.is_admin %}
+<section id="operators" class="section">
+  <div class="section-head">
+    <h2>Операторы</h2>
+    <span class="muted">{{ operators | selectattr('is_active') | list | length }} активных</span>
+  </div>
+
+  {% if credentials %}
+  <div class="card credentials" role="status">
+    <div class="cred-head">
+      <strong>{{ credentials.title }}</strong>
+      <span class="muted">Пароль показывается один раз — скопируйте и передайте оператору.</span>
+    </div>
+    <dl class="kv">
+      <dt>Адрес</dt><dd>{{ login_url }}</dd>
+      <dt>Логин</dt><dd><code>{{ credentials.login }}</code></dd>
+      <dt>Пароль</dt><dd><code class="secret">{{ credentials.password }}</code></dd>
+    </dl>
+    {% if credentials.note %}<p class="muted">{{ credentials.note }}</p>{% endif %}
+    <textarea id="cred-text" class="visually-hidden" readonly>Доступ к панели заявок
+Адрес: {{ login_url }}
+Логин: {{ credentials.login }}
+Пароль: {{ credentials.password }}
+После входа смените пароль в разделе «Профиль».</textarea>
+    <button type="button" class="primary" data-copy="cred-text">Скопировать доступ</button>
+  </div>
+  {% endif %}
+
+  <form class="card new-operator" method="post" action="/operators" autocomplete="off">
+    <h3>Новый оператор</h3>
+    {% if form_error %}<div class="flash flash-error">{{ form_error }}</div>{% endif %}
+    <div class="form-grid">
+      <label>Имя
+        <input name="name" value="{{ form.name or '' }}" maxlength="100" required placeholder="Анна Смирнова">
+      </label>
+      <label>Логин
+        <input name="login" value="{{ form.login or '' }}" maxlength="32" required
+               pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,31}" placeholder="anna"
+               autocapitalize="none" spellcheck="false">
+      </label>
+      <label>Роль
+        <select name="role">
+          {% for key, label in roles.items() %}
+          <option value="{{ key }}" {{ 'selected' if form.role == key }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Пароль
+        <input name="password" type="text" minlength="{{ min_password }}" maxlength="128"
+               placeholder="пусто — сгенерируем" autocomplete="new-password" spellcheck="false">
+      </label>
+    </div>
+    <div class="form-foot">
+      <span class="muted">Операторы работают с заявками. Администраторы ещё управляют операторами и настройками бота.</span>
+      <button class="primary">Создать</button>
+    </div>
+  </form>
+
+  <div class="card table-card">
+    <div class="table-scroll">
+    <table class="operators">
+      <thead>
+        <tr>
+          <th>Оператор</th>
+          <th>Роль</th>
+          <th>Последний вход</th>
+          <th class="num">Разобрано<br><span class="muted">30 дней</span></th>
+          <th class="num">Ответов<br><span class="muted">30 дней</span></th>
+          <th><span class="visually-hidden">Действия</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% set builtin_act = activity.get(builtin_login) %}
+        <tr>
+          <td class="c-name">
+            <div class="op-name">Администратор</div>
+            <div class="muted" title="Логин и пароль задаются переменными ADMIN_USERNAME и ADMIN_PASSWORD">{{ builtin_login }} · из настроек</div>
+          </td>
+          <td class="c-role"><span class="pill pill-admin">Главный админ</span></td>
+          <td class="c-last muted" data-label="Последний вход">—</td>
+          <td class="num c-closed" data-label="Разобрано за 30 дн.">{{ builtin_act.closed if builtin_act else 0 }}</td>
+          <td class="num c-replies" data-label="Ответов">{{ builtin_act.replies if builtin_act else 0 }}</td>
+          <td class="c-actions"></td>
+        </tr>
+        {% for op in operators %}
+        {% set act = activity.get(op.login) %}
+        <tr class="{{ 'inactive' if not op.is_active }}">
+          <td class="c-name">
+            <div class="op-name">{{ op.name }}{% if op.id == me.operator_id %} <span class="muted">(вы)</span>{% endif %}</div>
+            <div class="muted">{{ op.login }}</div>
+          </td>
+          <td class="c-role">
+            {% if not op.is_active %}<span class="pill">Отключён</span>
+            {% elif op.role == 'admin' %}<span class="pill pill-admin">Администратор</span>
+            {% else %}<span class="pill pill-open">Оператор</span>{% endif %}
+          </td>
+          <td class="c-last" data-label="Последний вход">{% if op.last_login_at %}<time datetime="{{ op.last_login_at }}">{{ op.last_login_at }}</time>{% else %}<span class="muted">ещё не входил</span>{% endif %}</td>
+          <td class="num c-closed" data-label="Разобрано за 30 дн.">{{ act.closed if act else 0 }}</td>
+          <td class="num c-replies" data-label="Ответов">{{ act.replies if act else 0 }}</td>
+          <td class="c-actions">
+            <details class="menu">
+              <summary aria-label="Действия с {{ op.name }}">Действия</summary>
+              <div class="menu-body">
+                <form method="post" action="/operators/{{ op.id }}/password"
+                      data-confirm="Сбросить пароль «{{ op.name }}»? Старый перестанет работать.">
+                  <button>Сбросить пароль</button>
+                </form>
+                {% if op.id != me.operator_id %}
+                <form method="post" action="/operators/{{ op.id }}/role">
+                  {% if op.role == 'admin' %}
+                  <input type="hidden" name="role" value="operator"><button>Сделать оператором</button>
+                  {% else %}
+                  <input type="hidden" name="role" value="admin"><button>Сделать администратором</button>
+                  {% endif %}
+                </form>
+                <form method="post" action="/operators/{{ op.id }}/active"
+                      {% if op.is_active %}data-confirm="Отключить «{{ op.name }}»? Он сразу потеряет доступ к панели."{% endif %}>
+                  {% if op.is_active %}
+                  <input type="hidden" name="active" value="0"><button class="danger">Отключить</button>
+                  {% else %}
+                  <input type="hidden" name="active" value="1"><button>Включить</button>
+                  {% endif %}
+                </form>
+                {% endif %}
+              </div>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if not operators %}
+    <p class="empty-ops muted">Пока работаете только вы. Создайте учётные записи для операторов — у каждого будет свой вход, а в статистике будет видно, кто сколько заявок разобрал.</p>
+    {% endif %}
+  </div>
+</section>
+{% else %}
+<section class="section quick-links">
+  <a class="card link-card" href="/tickets?status=open"><strong>Открытые заявки →</strong><span class="muted">ответить клиентам</span></a>
+  <a class="card link-card" href="/stats"><strong>Статистика →</strong><span class="muted">динамика и показатели</span></a>
+</section>
+{% endif %}
+{% endblock %}

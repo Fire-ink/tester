@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ code }}{% endblock %}
+{% block content %}
+<div class="card error-card">
+  <div class="error-code">{{ code }}</div>
+  <p>{{ detail }}</p>
+  <a href="{{ '/' if me else '/login' }}">← {{ 'На главную' if me else 'Ко входу' }}</a>
+</div>
+{% endblock %}

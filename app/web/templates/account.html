@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Профиль{% endblock %}
+{% block content %}
+<h1 class="page-title">Профиль</h1>
+<dl class="card kv">
+  <dt>Имя</dt><dd>{{ me.name }}</dd>
+  <dt>Логин</dt><dd>{{ me.login }}</dd>
+  <dt>Роль</dt><dd>{{ 'Главный администратор' if me.builtin else roles[me.role] }}</dd>
+</dl>
+
+{% if me.builtin %}
+<p class="muted">Логин и пароль главного администратора задаются переменными окружения
+<code>ADMIN_USERNAME</code> и <code>ADMIN_PASSWORD</code>. После их смены все открытые сессии завершатся.</p>
+{% else %}
+<form class="card narrow-form" method="post" action="/account/password">
+  <h2>Смена пароля</h2>
+  <label>Текущий пароль <input name="current" type="password" autocomplete="current-password" required></label>
+  <label>Новый пароль <input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" maxlength="128" required></label>
+  <label>Повторите новый пароль <input name="repeat" type="password" autocomplete="new-password" minlength="{{ min_password }}" maxlength="128" required></label>
+  <span class="muted">Не короче {{ min_password }} символов. На других устройствах после смены нужно будет войти заново.</span>
+  <button class="primary">Сменить пароль</button>
+</form>
+{% endif %}
+{% endblock %}

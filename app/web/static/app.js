@@ -34,7 +34,7 @@ function watchChat(chat) {
           meta.className = "meta";
           var time = document.createElement("time");
           time.setAttribute("datetime", m.created_at);
-          meta.append((m.direction === "out" ? m.author : "клиент") + " · ", time);
+          meta.append((m.direction === "out" ? (m.author_name || m.author) : "клиент") + " · ", time);
           wrap.append(bubble, meta);
           chat.append(wrap);
           chat.dataset.lastId = m.id;
@@ -183,3 +183,39 @@ function renderBarChart(el, data) {
     }).observe(el);
   }
 }
+
+// Подтверждение опасных действий: <form data-confirm="Текст вопроса">
+document.addEventListener("submit", function (e) {
+  var text = e.target.getAttribute && e.target.getAttribute("data-confirm");
+  if (text && !window.confirm(text)) e.preventDefault();
+});
+
+// Кнопка «Скопировать»: <button data-copy="id-элемента-с-текстом">
+document.addEventListener("click", function (e) {
+  var btn = e.target.closest && e.target.closest("[data-copy]");
+  if (!btn) return;
+  var src = document.getElementById(btn.getAttribute("data-copy"));
+  var text = src.value !== undefined ? src.value : src.textContent;
+  var label = btn.textContent;
+  function done() {
+    btn.textContent = "Скопировано ✓";
+    setTimeout(function () { btn.textContent = label; }, 2000);
+  }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+  function fallback() {
+    src.classList.remove("visually-hidden");
+    src.select();
+    try { document.execCommand("copy"); done(); } catch (err) { /* текст выделен — можно скопировать вручную */ }
+  }
+});
+
+// Закрывать выпадающее меню действий по клику вне него
+document.addEventListener("click", function (e) {
+  document.querySelectorAll("details.menu[open]").forEach(function (d) {
+    if (!d.contains(e.target)) d.removeAttribute("open");
+  });
+});

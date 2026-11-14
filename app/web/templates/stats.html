@@ -70,7 +70,7 @@
     <thead><tr><th>Оператор</th><th>Разобрано заявок</th><th>Ответов отправлено</th></tr></thead>
     <tbody>
       {% for o in stats.operators %}
-      <tr><td>{{ o.name }}</td><td>{{ o.closed }}</td><td>{{ o.replies }}</td></tr>
+      <tr><td>{{ names.get(o.name, o.name) }}{% if names.get(o.name) and names[o.name] != o.name %} <span class="muted">{{ o.name }}</span>{% endif %}</td><td>{{ o.closed }}</td><td>{{ o.replies }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

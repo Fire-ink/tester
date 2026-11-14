@@ -28,7 +28,7 @@
   <div class="msg msg-{{ m.direction }}">
     <div class="bubble">{{ m.text }}</div>
     <div class="meta">
-      {{ m.author if m.direction == 'out' else 'клиент' }} ·
+      {{ names.get(m.author, m.author) if m.direction == 'out' else 'клиент' }} ·
       <time datetime="{{ m.created_at }}">{{ m.created_at }}</time>
     </div>
   </div>

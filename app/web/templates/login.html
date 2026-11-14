@@ -2,8 +2,9 @@
 {% block title %}Вход{% endblock %}
 {% block content %}
 <form class="card login" method="post" action="/login">
-  <h1>Вход для оператора</h1>
-  <label>Логин <input name="username" autocomplete="username" required autofocus></label>
+  <h1>Панель заявок</h1>
+  <p class="muted">Войдите под учётной записью, которую выдал администратор.</p>
+  <label>Логин <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
   <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Войти</button>
 </form>

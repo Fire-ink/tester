@@ -3,7 +3,8 @@
 Модель данных:
 - users     — клиенты, написавшие боту (id = Telegram user id);
 - tickets   — заявки; у клиента одновременно не более одной открытой заявки;
-- messages  — переписка внутри заявки: 'in' — от клиента, 'out' — ответ оператора.
+- messages  — переписка внутри заявки: 'in' — от клиента, 'out' — ответ оператора;
+- operators — учётные записи панели (главный администратор задаётся в настройках, не здесь).
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     ForeignKey,
@@ -23,14 +25,16 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    Text,
     case,
     event,
-    Text,
     func,
     inspect,
     select,
+    true,
     update,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import make_url
@@ -78,6 +82,26 @@ messages = Table(
     CheckConstraint("direction IN ('in', 'out')", name="messages_direction_check"),
     Index("idx_messages_ticket", "ticket_id", "id"),
 )
+
+
+operators = Table(
+    "operators",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("login", String(32), nullable=False, unique=True),
+    Column("name", Text, nullable=False),
+    Column("role", String(16), nullable=False, server_default="operator"),
+    Column("password_hash", Text, nullable=False),
+    Column("is_active", Boolean, nullable=False, server_default=true()),
+    Column("created_at", String(32), nullable=False),
+    Column("created_by", Text),
+    Column("last_login_at", String(32)),
+    CheckConstraint("role IN ('admin', 'operator')", name="operators_role_check"),
+)
+
+
+class OperatorExists(Exception):
+    pass
 
 
 def _now() -> str:
@@ -145,6 +169,19 @@ class Message:
     author: str | None
     tg_message_id: int | None
     created_at: str
+
+
+@dataclass
+class Operator:
+    id: int
+    login: str
+    name: str
+    role: str
+    password_hash: str
+    is_active: bool
+    created_at: str
+    created_by: str | None
+    last_login_at: str | None
 
 
 class Database:
@@ -470,3 +507,64 @@ class Database:
             "open_now": int(open_row[0]),
             "waiting_now": int(open_row[1]),
         }
+
+    # --- operators ---------------------------------------------------------
+
+    async def create_operator(
+        self, login: str, name: str, role: str, password_hash: str, created_by: str | None
+    ) -> Operator:
+        values = dict(
+            login=login,
+            name=name,
+            role=role,
+            password_hash=password_hash,
+            is_active=True,
+            created_at=_now(),
+            created_by=created_by,
+        )
+        try:
+            async with await self._begin() as conn:
+                op_id = (
+                    await conn.execute(operators.insert().values(**values).returning(operators.c.id))
+                ).scalar_one()
+        except IntegrityError as e:
+            raise OperatorExists(login) from e
+        return Operator(id=op_id, last_login_at=None, **values)
+
+    async def _get_operator(self, where) -> Operator | None:
+        async with await self._begin() as conn:
+            row = (await conn.execute(select(operators).where(where))).mappings().first()
+        return Operator(**row) if row else None
+
+    async def get_operator(self, operator_id: int) -> Operator | None:
+        return await self._get_operator(operators.c.id == operator_id)
+
+    async def get_operator_by_login(self, login: str) -> Operator | None:
+        return await self._get_operator(operators.c.login == login)
+
+    async def list_operators(self) -> list[Operator]:
+        async with await self._begin() as conn:
+            rows = (
+                await conn.execute(
+                    select(operators).order_by(
+                        operators.c.is_active.desc(), operators.c.role, operators.c.name
+                    )
+                )
+            ).mappings().all()
+        return [Operator(**r) for r in rows]
+
+    async def update_operator(self, operator_id: int, **values) -> None:
+        allowed = {"name", "role", "password_hash", "is_active", "last_login_at"}
+        if not values or set(values) - allowed:
+            raise ValueError(f"Нельзя изменить поля: {set(values) - allowed}")
+        async with await self._begin() as conn:
+            await conn.execute(update(operators).where(operators.c.id == operator_id).values(**values))
+
+    async def touch_operator_login(self, operator_id: int) -> None:
+        await self.update_operator(operator_id, last_login_at=_now())
+
+    async def operator_names(self) -> dict[str, str]:
+        """login → имя, чтобы показывать в переписке и статистике имена, а не логины."""
+        async with await self._begin() as conn:
+            rows = (await conn.execute(select(operators.c.login, operators.c.name))).all()
+        return {login: name for login, name in rows}
